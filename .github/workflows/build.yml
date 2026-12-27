@@ -1,41 +1,65 @@
-name: Build FrameGen APK
+name: Build Android APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+    - name: Checkout code
+      uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
 
-      - name: Install glslang-tools and compile shaders
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y glslang-tools
-          cd app/src/main/cpp/shaders
-          for f in *.comp; do glslangValidator -V "$f" -o "${f%.comp}.spv"; done
-          mkdir -p ../../assets/shaders
-          cp *.spv ../../assets/shaders/
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.5'
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+    - name: Install NDK and CMake
+      run: |
+        yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+        $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;26.1.10909125" "cmake;3.22.1"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> $GITHUB_ENV
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+    - name: Install shader compiler
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y glslang-tools
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: FrameGen-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+    - name: Compile GLSL shaders to SPIR-V
+      run: |
+        SHADER_DIR=app/src/main/cpp/shaders
+        OUT_DIR=app/src/main/assets/shaders
+        mkdir -p "$OUT_DIR"
+        for f in "$SHADER_DIR"/*.comp; do
+          name=$(basename "$f" .comp)
+          echo "Compiling $name.comp -> $name.spv"
+          glslangValidator -V "$f" -o "$OUT_DIR/$name.spv"
+        done
+        ls -la "$OUT_DIR"
+
+    - name: Generate Gradle wrapper
+      run: gradle wrapper --gradle-version 8.5
+
+    - name: Build Debug APK
+      run: ./gradlew assembleDebug --no-daemon --stacktrace
+      env:
+        ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
+
+    - name: Upload APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: framegen-debug-apk
+        path: app/build/outputs/apk/debug/*.apk
+        if-no-files-found: warn
